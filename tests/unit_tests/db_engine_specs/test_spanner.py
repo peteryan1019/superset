@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from unittest.mock import MagicMock
+
 import pytest
 from sqlalchemy import column, Date, DateTime
 
@@ -70,3 +72,47 @@ def test_spanner_without_time_grain_preserves_column() -> None:
     )
 
     assert str(expr.compile()) == "event_time"
+
+
+@pytest.mark.parametrize(
+    ("schema", "view_name"),
+    [
+        ("INFORMATION_SCHEMA", "TABLES"),
+        ("SPANNER_SYS", "SUPPORTED_OPTIMIZER_VERSIONS"),
+    ],
+)
+def test_spanner_get_system_view_names(schema: str, view_name: str) -> None:
+    """Discover built-in views via a query scoped to the selected system schema."""
+    from superset.db_engine_specs.spanner import SpannerEngineSpec
+
+    inspector = MagicMock()
+    connection = inspector.engine.connect.return_value.__enter__.return_value
+    connection.execute.return_value.scalars.return_value = [view_name]
+
+    assert SpannerEngineSpec.get_view_names(MagicMock(), inspector, schema) == {
+        view_name,
+    }
+
+    connection.execute.assert_called_once()
+    statement, params = connection.execute.call_args.args
+    assert "FROM INFORMATION_SCHEMA.TABLES" in str(statement)
+    assert "table_type = 'VIEW'" in str(statement)
+    assert ":schema" in str(statement)
+    assert params == {"schema": schema}
+    inspector.get_view_names.assert_not_called()
+
+
+@pytest.mark.parametrize("schema", ["", "analytics"])
+def test_spanner_get_user_view_names(schema: str) -> None:
+    """Use driver reflection for the default schema and named user schemas."""
+    from superset.db_engine_specs.spanner import SpannerEngineSpec
+
+    inspector = MagicMock()
+    inspector.get_view_names.return_value = ["user_view"]
+
+    assert SpannerEngineSpec.get_view_names(MagicMock(), inspector, schema) == {
+        "user_view",
+    }
+
+    inspector.get_view_names.assert_called_once_with(schema)
+    inspector.engine.connect.assert_not_called()
