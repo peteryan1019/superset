@@ -15,11 +15,17 @@
 # specific language governing permissions and limitations
 # under the License.
 
-from sqlalchemy import Date
+from typing import TYPE_CHECKING
+
+from sqlalchemy import Date, text
+from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.sql.elements import ColumnClause
 
 from superset.constants import TimeGrain
 from superset.db_engine_specs.base import BaseEngineSpec, TimestampExpression
+
+if TYPE_CHECKING:
+    from superset.models.core import Database
 
 
 class SpannerEngineSpec(BaseEngineSpec):
@@ -56,3 +62,24 @@ class SpannerEngineSpec(BaseEngineSpec):
             )
             return TimestampExpression(f"DATE_TRUNC({arguments})", col, type_=col.type)
         return expression
+
+    @classmethod
+    def get_view_names(
+        cls,
+        database: "Database",
+        inspector: Inspector,
+        schema: str | None,
+    ) -> set[str]:
+        """List built-in views from Spanner's metadata inventory."""
+        if schema not in {"INFORMATION_SCHEMA", "SPANNER_SYS"}:
+            return super().get_view_names(database, inspector, schema)
+
+        statement = text(
+            "SELECT table_name FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE UPPER(table_schema) = :schema AND table_type = 'VIEW'"
+        )
+        try:
+            with inspector.engine.connect() as connection:
+                return set(connection.execute(statement, {"schema": schema}).scalars())
+        except Exception as ex:
+                raise cls.get_dbapi_mapped_exception(ex) from ex
